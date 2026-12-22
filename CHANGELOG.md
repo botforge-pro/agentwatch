@@ -15,4 +15,7 @@
   script, `git commit -a`, `--amend`, forced push, `git stash` without paths,
   `git reset --hard`, `rm -rf`, and `git push` in a repository given by
   `--deploys`.
-- `--watch 10m` repeats the report until every agent has ended.
+- `--watch 10m` repeats the report until every agent has ended, or until no
+  agent has written for `--max-idle` (30m by default).
+- Unreadable transcript lines are skipped and counted, and control
+  characters from the transcript are printed as `?`.

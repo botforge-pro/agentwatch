@@ -4,7 +4,6 @@ import (
 	"bytes"
 	_ "embed"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -43,14 +42,7 @@ type breach struct {
 	Call    *toolCall
 }
 
-var (
-	unresolvedFragment = regexp.MustCompile(`\{\{\w+\}\}`)
-	shellAssignment    = regexp.MustCompile(`(?:^|[\s;&(])([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|'[^']*'|[^\s;&|)]+)`)
-	shellReference     = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
-	gitInvocation      = regexp.MustCompile(`\bgit\s`)
-	gitDirectoryFlag   = regexp.MustCompile(`^git\s+-C\s+("[^"]*"|'[^']*'|\S+)`)
-	changeDirectory    = regexp.MustCompile(`(?:^|[;&|(\n]\s*)cd\s+("[^"]*"|'[^']*'|[^\s;&|)]+)`)
-)
+var unresolvedFragment = regexp.MustCompile(`\{\{\w+\}\}`)
 
 func loadPatterns(data []byte) ([]*pattern, error) {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
@@ -121,100 +113,36 @@ func (p *pattern) matches(call *toolCall, deploys []string) bool {
 	if !ok {
 		return false
 	}
+	mask := make([]byte, len(value))
 	if call.Name == "Bash" {
-		value = expandAssignments(value)
+		value, mask = prepareCommand(value)
 	}
-	original := value
+	subject := value
 	if p.Unquoted {
-		value = blankQuoted(value)
+		subject = blankMasked(value, mask)
 	}
-	end := -1
-	for _, expression := range p.match {
-		location := expression.FindStringIndex(value)
-		if location == nil {
+	if !matchOutsideQuotes(p.match[0], subject, mask) {
+		return false
+	}
+	for _, expression := range p.match[1:] {
+		if !expression.MatchString(subject) {
 			return false
-		}
-		if end < 0 {
-			end = location[1]
 		}
 	}
 	for _, expression := range p.except {
-		if expression.MatchString(value) {
+		if expression.MatchString(subject) {
 			return false
 		}
 	}
-	if p.Deploys {
-		return underAny(commandDirectory(original[:end], call.Cwd), deploys)
+	if !p.Deploys {
+		return true
 	}
-	return true
-}
-
-func expandAssignments(command string) string {
-	values := map[string]string{}
-	for _, assignment := range shellAssignment.FindAllStringSubmatch(command, -1) {
-		values[assignment[1]] = unquote(assignment[2])
-	}
-	if len(values) == 0 {
-		return command
-	}
-	return shellReference.ReplaceAllStringFunc(command, func(reference string) string {
-		parts := shellReference.FindStringSubmatch(reference)
-		name := parts[1] + parts[2]
-		if value, ok := values[name]; ok {
-			return value
-		}
-		return reference
-	})
-}
-
-func blankQuoted(command string) string {
-	blanked := []byte(command)
-	quote := byte(0)
-	escaped := false
-	for index, character := range blanked {
-		switch {
-		case quote == 0:
-			if character == '\'' || character == '"' {
-				quote = character
-			}
-		case escaped:
-			escaped = false
-			blanked[index] = ' '
-		case character == quote:
-			quote = 0
-		default:
-			escaped = quote == '"' && character == '\\'
-			blanked[index] = ' '
+	for _, directory := range pushDirectories(value, mask, call.Cwd) {
+		if underAny(directory, deploys) {
+			return true
 		}
 	}
-	return string(blanked)
-}
-
-func commandDirectory(throughCommand, cwd string) string {
-	directory := cwd
-	for _, change := range changeDirectory.FindAllStringSubmatch(throughCommand, -1) {
-		directory = resolvePath(directory, unquote(change[1]))
-	}
-	invocations := gitInvocation.FindAllStringIndex(throughCommand, -1)
-	if len(invocations) == 0 {
-		return directory
-	}
-	if flag := gitDirectoryFlag.FindStringSubmatch(throughCommand[invocations[len(invocations)-1][0]:]); flag != nil {
-		directory = resolvePath(directory, unquote(flag[1]))
-	}
-	return directory
-}
-
-func resolvePath(base, target string) string {
-	if target == "~" || strings.HasPrefix(target, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			target = filepath.Join(home, strings.TrimPrefix(target, "~"))
-		}
-	}
-	if filepath.IsAbs(target) {
-		return filepath.Clean(target)
-	}
-	return filepath.Join(base, target)
+	return false
 }
 
 func underAny(directory string, roots []string) bool {
@@ -227,13 +155,6 @@ func underAny(directory string, roots []string) bool {
 		}
 	}
 	return false
-}
-
-func unquote(value string) string {
-	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
-		return value[1 : len(value)-1]
-	}
-	return value
 }
 
 func contains(values []string, wanted string) bool {

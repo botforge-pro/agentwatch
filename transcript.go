@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -75,9 +76,21 @@ type transcript struct {
 	LastEntry  time.Time
 	Background []string
 	Ended      bool
+	Unreadable int
 }
 
-var stoppingTools = map[string]bool{"TaskStop": true, "KillShell": true}
+type transcriptParser struct {
+	result         *transcript
+	countedCalls   map[string]bool
+	callsByID      map[string]*toolCall
+	lastType       string
+	lastStopReason string
+}
+
+var (
+	stoppingTools       = map[string]bool{"TaskStop": true, "KillShell": true}
+	continuingStopTypes = map[string]bool{"": true, "tool_use": true, "pause_turn": true}
+)
 
 func readTranscript(path string) (*transcript, error) {
 	file, err := os.Open(path)
@@ -93,131 +106,173 @@ func readTranscript(path string) (*transcript, error) {
 }
 
 func parseTranscript(input io.Reader) (*transcript, error) {
-	result := &transcript{}
-	seenMessages := map[string]bool{}
-	callsByID := map[string]*toolCall{}
-	lastConversational := ""
-	lastStop := ""
+	parser := &transcriptParser{
+		result:       &transcript{},
+		countedCalls: map[string]bool{},
+		callsByID:    map[string]*toolCall{},
+	}
 	reader := bufio.NewReader(input)
-	for lineNumber := 1; ; lineNumber++ {
+	for {
 		line, err := reader.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 && !parser.add(line) {
+			parser.result.Unreadable++
+		}
 		if errors.Is(err, io.EOF) {
-			return finish(result, lastConversational, lastStop), nil
+			return parser.finish(), nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", lineNumber, err)
+			return nil, err
 		}
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var entry record
-		if err := json.Unmarshal(line, &entry); err != nil {
-			return nil, fmt.Errorf("line %d is not a JSON record: %w", lineNumber, err)
-		}
-		result.Background = withoutNotified(result.Background, line)
-		at, err := entryTime(entry.Timestamp)
-		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", lineNumber, err)
-		}
-		if at.After(result.LastEntry) {
-			result.LastEntry = at
-		}
-		if entry.Message == nil {
-			continue
-		}
+	}
+}
+
+func (p *transcriptParser) add(line []byte) bool {
+	var entry record
+	if json.Unmarshal(line, &entry) != nil {
+		return false
+	}
+	at, ok := entryTime(entry.Timestamp)
+	if !ok {
+		return false
+	}
+	if entry.Message != nil {
 		switch entry.Type {
 		case "assistant":
-			lastConversational = entry.Type
-			lastStop = entry.Message.StopReason
-			messageID := entry.Message.ID
-			if messageID == "" {
-				messageID = entry.RequestID
-			}
-			if entry.Message.Usage != nil && !seenMessages[messageID] {
-				seenMessages[messageID] = true
-				total := entry.Message.Usage.total()
-				result.Tokens += total
-				result.Calls++
-				result.Context = total
-			}
-			for _, block := range contentBlocks(entry.Message.Content) {
-				if block.Type != "tool_use" || callsByID[block.ID] != nil {
-					continue
-				}
-				call := &toolCall{ID: block.ID, Name: block.Name, Cwd: entry.Cwd, At: at}
-				if len(block.Input) > 0 {
-					if err := json.Unmarshal(block.Input, &call.Input); err != nil {
-						return nil, fmt.Errorf("line %d: input of %s call %s: %w", lineNumber, block.Name, block.ID, err)
-					}
-				}
-				callsByID[block.ID] = call
-				result.ToolCalls = append(result.ToolCalls, call)
+			if !p.addAssistant(entry, at) {
+				return false
 			}
 		case "user":
-			lastConversational = entry.Type
-			for _, block := range contentBlocks(entry.Message.Content) {
-				if block.Type != "tool_result" {
-					continue
-				}
-				call := callsByID[block.ToolUseID]
-				if call == nil {
-					continue
-				}
-				call.Result = &toolResult{Text: resultText(block.Content), IsError: block.IsError}
-				result.Background = applyTaskResult(result.Background, call, entry.ToolUseResult)
+			if !p.addUser(entry) {
+				return false
 			}
 		}
 	}
-}
-
-func finish(result *transcript, lastConversational, lastStop string) *transcript {
-	result.Ended = lastConversational == "assistant" && lastStop == "end_turn"
-	if count := len(result.ToolCalls); count > 0 && result.ToolCalls[count-1].Name == "SubagentHandback" {
-		result.Ended = true
+	if at.After(p.result.LastEntry) {
+		p.result.LastEntry = at
 	}
-	return result
+	return true
 }
 
-func entryTime(value string) (time.Time, error) {
+func (p *transcriptParser) addAssistant(entry record, at time.Time) bool {
+	blocks, ok := contentBlocks(entry.Message.Content)
+	if !ok {
+		return false
+	}
+	var calls []*toolCall
+	for _, block := range blocks {
+		if block.Type != "tool_use" {
+			continue
+		}
+		call := &toolCall{ID: block.ID, Name: block.Name, Input: map[string]any{}, Cwd: entry.Cwd, At: at}
+		if len(block.Input) > 0 && string(block.Input) != "null" && json.Unmarshal(block.Input, &call.Input) != nil {
+			return false
+		}
+		calls = append(calls, call)
+	}
+	p.lastType = entry.Type
+	p.lastStopReason = entry.Message.StopReason
+	if entry.Message.Usage != nil {
+		key := callKey(entry)
+		if key == "" || !p.countedCalls[key] {
+			p.countedCalls[key] = true
+			total := entry.Message.Usage.total()
+			p.result.Tokens += total
+			p.result.Calls++
+			p.result.Context = total
+		}
+	}
+	for _, call := range calls {
+		if call.ID != "" && p.callsByID[call.ID] != nil {
+			continue
+		}
+		p.callsByID[call.ID] = call
+		p.result.ToolCalls = append(p.result.ToolCalls, call)
+	}
+	return true
+}
+
+func (p *transcriptParser) addUser(entry record) bool {
+	blocks, ok := contentBlocks(entry.Message.Content)
+	if !ok {
+		return false
+	}
+	p.lastType = entry.Type
+	for _, block := range blocks {
+		switch block.Type {
+		case "tool_result":
+			call := p.callsByID[block.ToolUseID]
+			if call == nil {
+				continue
+			}
+			call.Result = &toolResult{Text: resultText(block.Content), IsError: block.IsError}
+			p.result.Background = applyTaskResult(p.result.Background, call, entry.ToolUseResult)
+		case "text":
+			p.result.Background = withoutNotified(p.result.Background, block.Text)
+		}
+	}
+	return true
+}
+
+func (p *transcriptParser) finish() *transcript {
+	p.result.Ended = p.lastType == "assistant" && !continuingStopTypes[p.lastStopReason]
+	if count := len(p.result.ToolCalls); count > 0 && p.result.ToolCalls[count-1].Name == "SubagentHandback" {
+		p.result.Ended = true
+	}
+	return p.result
+}
+
+func callKey(entry record) string {
+	if entry.Message.ID != "" {
+		return "message:" + entry.Message.ID
+	}
+	if entry.RequestID != "" {
+		return "request:" + entry.RequestID
+	}
+	return ""
+}
+
+func entryTime(value string) (time.Time, bool) {
 	if value == "" {
-		return time.Time{}, nil
+		return time.Time{}, true
 	}
 	at, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("timestamp %q: %w", value, err)
-	}
-	return at, nil
+	return at, err == nil
 }
 
-func contentBlocks(raw json.RawMessage) []contentBlock {
-	var blocks []contentBlock
-	if json.Unmarshal(raw, &blocks) != nil {
-		return nil
+func contentBlocks(raw json.RawMessage) ([]contentBlock, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil, true
 	}
-	return blocks
+	var text string
+	if json.Unmarshal(trimmed, &text) == nil {
+		return []contentBlock{{Type: "text", Text: text}}, true
+	}
+	var blocks []contentBlock
+	if json.Unmarshal(trimmed, &blocks) != nil {
+		return nil, false
+	}
+	return blocks, true
 }
 
 func resultText(raw json.RawMessage) string {
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
-	}
-	var parts bytes.Buffer
-	for _, block := range contentBlocks(raw) {
+	blocks, _ := contentBlocks(raw)
+	var parts []string
+	for _, block := range blocks {
 		if block.Type == "text" {
-			parts.WriteString(block.Text)
-			parts.WriteByte('\n')
+			parts = append(parts, block.Text)
 		}
 	}
-	return parts.String()
+	return strings.Join(parts, "\n")
 }
 
 func applyTaskResult(running []string, call *toolCall, raw json.RawMessage) []string {
-	if len(raw) == 0 || raw[0] != '{' {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return running
 	}
 	var outcome toolUseResult
-	if json.Unmarshal(raw, &outcome) != nil {
+	if json.Unmarshal(trimmed, &outcome) != nil {
 		return running
 	}
 	if outcome.BackgroundTaskID != "" {
@@ -229,9 +284,9 @@ func applyTaskResult(running []string, call *toolCall, raw json.RawMessage) []st
 	return running
 }
 
-func withoutNotified(running []string, line []byte) []string {
+func withoutNotified(running []string, text string) []string {
 	for _, id := range running {
-		if bytes.Contains(line, []byte("<task-id>"+id+"</task-id>")) {
+		if strings.Contains(text, "<task-id>"+id+"</task-id>") {
 			running = without(running, id)
 		}
 	}

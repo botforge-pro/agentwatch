@@ -1,14 +1,19 @@
 # Each pattern names the wiki block it comes from: https://wikilayer.org/smee-again/codestyle
 # A pattern matches a tool call when the named input field matches every
-# regular expression in `match` and none in `except`. Bash commands are
-# matched after `$NAME` and `${NAME}` are replaced by values the same
-# command assigns. `{{name}}` is replaced by the fragment of that name.
-# With `unquoted: true` quoted text, such as a commit message, is blanked
-# before matching. With `deploys: true` a match counts only in a repository
-# given by --deploys.
+# regular expression in `match` and none in `except`. The first expression
+# must start outside quoted text and heredoc bodies, so a command named in a
+# commit message or a written file does not count.
+# Bash commands are matched after backslash-continued lines are joined and
+# `$NAME` or `${NAME}` is replaced by a value the same command assigns.
+# With `unquoted: true` quoted text and heredoc bodies, such as a commit
+# message, are blanked before matching. With `deploys: true` the call counts
+# only when a `git push` in it runs in a repository given by --deploys.
+# `{{name}}` is replaced by the fragment of that name.
 
 fragments:
-  scratchpad: '(?:/private)?/tmp/claude-[^/\s]+/s/[^/\s]+/scratchpad/'
+  scratchpad: '(?:/private)?/tmp/claude-[^/\s]+/s/[^/\s]+/scratchpad'
+  script: '[^\s;&|<>''"]*\.(?:py|sh|zsh|js|ts|rb|pl|kt|swift|go)\b'
+  interpreter: '(?:python3?|bash|sh|zsh|node|ruby|perl|swift|osascript|source)'
 
 patterns:
   - id: sleep-polling
@@ -17,31 +22,49 @@ patterns:
     tools: [Bash]
     field: command
     match:
-      - '(?:^|[\s;&|(])sleep\s+[0-9]'
+      - '(?:^|[;&|(\n]|\bdo\b|\bthen\b|\belse\b)\s*sleep\s+[0-9]'
 
   - id: scratchpad-file
     block: 77659
-    title: file written in the scratchpad
-    tools: [Write, Edit, MultiEdit, NotebookEdit]
+    title: script written in the scratchpad
+    tools: [Write, Edit, MultiEdit]
     field: file_path
     match:
-      - '^{{scratchpad}}'
+      - '^{{scratchpad}}/{{script}}$'
 
-  - id: scratchpad-script
+  - id: scratchpad-script-write
     block: 77659
-    title: script written in or run from the scratchpad
+    title: script or project put in the scratchpad
     tools: [Bash]
     field: command
     match:
-      - '(?:\b(?:python3?|bash|sh|zsh|node|ruby|perl|swift|osascript|source)\s+(?:-\S+\s+)*["'']?{{scratchpad}}|\bgo\s+run\s+["'']?{{scratchpad}}|(?:^|[\s;&|(])\.\s+["'']?{{scratchpad}}|(?:^|[;&|(]\s*)["'']?{{scratchpad}}\S+|\bchmod\s+\S+\s+["'']?{{scratchpad}}|\bcat\s*>>?\s*["'']?{{scratchpad}}\S*\s*<<|<<-?\s*["'']?\w+["'']?\s*>>?\s*["'']?{{scratchpad}})'
+      - '(?:>>?\s*|\btee\s+(?:-\S+\s+)*|\b(?:cp|mv)\s[^;&|\n]*\s)["'']?{{scratchpad}}/{{script}}|\bcp\s+(?:-\S+\s+)*-[a-zA-Z]*[rRa][a-zA-Z]*\s[^;&|\n]*{{scratchpad}}|\bgit\s+clone\b[^;&|\n]*\s["'']?{{scratchpad}}'
+
+  - id: scratchpad-run
+    block: 77659
+    title: script run from the scratchpad
+    tools: [Bash]
+    field: command
+    match:
+      - '\b{{interpreter}}\s+(?:-\S+\s+)*["'']?{{scratchpad}}/|\bgo\s+run\s+["'']?{{scratchpad}}/|(?:^|[;&|(\n])\s*(?:\.\s+)?["'']?{{scratchpad}}/\S|\bchmod\s+\S+\s+["'']?{{scratchpad}}/|\bcd\s+["'']?{{scratchpad}}[^;&|\n]*(?:&&|;|\n)\s*(?:{{interpreter}}\s|\./|go\s+run\s)'
 
   - id: script-edit
     block: 12608
-    title: code edited by a script
+    title: code edited in place by sed, perl, ruby or awk
     tools: [Bash]
     field: command
     match:
-      - '(?:\bpython3?\s+(?:-\s*<<|-c\s)[\s\S]*\.replace\(|\bsed\b[^|;&]*\s-i[\s\S]*\bs(?:/[^/]*/[^/]*/|\|[^|]*\|[^|]*\||#[^#]*#[^#]*#|,[^,]*,[^,]*,)[a-zA-Z0-9]*g|\bperl\b[^|;&]*\s-[a-zA-Z]*i)'
+      - '\bsed\b[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place)[^;&\n]*\bs(?:/[^/\n]*/[^/\n]*/|\|[^|\n]*\|[^|\n]*\||#[^#\n]*#[^#\n]*#|,[^,\n]*,[^,\n]*,)[a-zA-Z0-9]*g|\b(?:perl|ruby)\b[^;&|\n]*\s-[a-zA-Z]*i|\b[gm]?awk\b[^;&|\n]*\s-i\s*inplace\b'
+
+  - id: python-edit
+    block: 12608
+    title: code edited by a Python replace
+    tools: [Bash]
+    field: command
+    match:
+      - '\bpython3?\s+(?:-[a-zA-Z]+\s+)*(?:-\s*<<|-c\s)'
+      - '\.replace\('
+      - '\.write_text\(|\bopen\([^)\n]*,\s*(?:mode\s*=\s*)?[''"][wax]\+?b?\+?[''"]'
 
   - id: commit-all
     block: 7064
@@ -77,9 +100,7 @@ patterns:
     field: command
     unquoted: true
     match:
-      - '\bgit\b[^;&|\n]*\sstash(?:\s+(?:push|save)\b|\s*$|[ \t]*[;&|)\n]|\s+-)'
-    except:
-      - '\bstash\b[^;&|\n]*\s--\s+\S'
+      - '\bgit\b[^;&|\n]*\sstash(?:\s+save\b|(?:\s+push)?(?:\s+(?:-m|--message)\s+\S+|\s+-[a-zA-Z]+|\s+--[a-z][a-z-]*(?:=\S*)?)*\s*(?:$|[;&|)\n]))'
 
   - id: reset-hard
     block: 23289
@@ -97,7 +118,7 @@ patterns:
     field: command
     unquoted: true
     match:
-      - '\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*[rR][a-zA-Z]*|-[rR]\s+-f|-f\s+-[rR]|--recursive\s+--force|--force\s+--recursive)(?:\s|$)'
+      - '\brm(?:\s+-\S+)*?\s+(?:-[a-zA-Z]*(?:[rR][a-zA-Z]*f|f[a-zA-Z]*[rR])[a-zA-Z]*|(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?:\s+-\S+)*?\s+(?:-[a-zA-Z]*f[a-zA-Z]*|--force)|(?:-[a-zA-Z]*f[a-zA-Z]*|--force)(?:\s+-\S+)*?\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive))(?:\s|$)'
 
   - id: deploying-push
     block: 44972

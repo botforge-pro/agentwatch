@@ -7,5 +7,6 @@ Read all common rules, scan the entire task outline, and read every section that
 Transcripts hold private project content. Test fixtures in `testdata/` are
 written by hand, short and made up; never copy a real transcript into the
 repository. Breach patterns live in `patterns.yaml`, each naming the wiki block
-it comes from; a new pattern gets a breach and a near miss in
-`testdata/breaches.jsonl`.
+it comes from. A new pattern gets at least one breach and one near miss in
+`testdata/breaches.jsonl`, with tool call ids `hit:<pattern>:<n>` and
+`near:<pattern>:<n>`; the test fails for a pattern without both.

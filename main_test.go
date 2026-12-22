@@ -21,15 +21,30 @@ func fixtureText(t *testing.T, path string) string {
 	return string(data)
 }
 
-func runForTest(t *testing.T, args []string, wait func(time.Duration)) (int, string, string) {
+type fakeClock struct {
+	now   time.Time
+	waits []time.Duration
+}
+
+func (c *fakeClock) Now() time.Time {
+	return c.now
+}
+
+func (c *fakeClock) Wait(interval time.Duration) {
+	c.waits = append(c.waits, interval)
+	c.now = c.now.Add(interval)
+}
+
+func runForTest(t *testing.T, args []string, clock *fakeClock, wait func(time.Duration)) (int, string, string) {
 	t.Helper()
 	var output, errorOutput bytes.Buffer
-	status := run(args, &output, &errorOutput, func() time.Time { return fixtureNow }, wait)
+	status := run(args, &output, &errorOutput, clock.Now, wait)
 	return status, output.String(), errorOutput.String()
 }
 
 func TestReport(t *testing.T) {
-	status, output, errorOutput := runForTest(t, []string{"--last", "3", "builder:20k=testdata/spend.jsonl"}, nil)
+	clock := &fakeClock{now: fixtureNow}
+	status, output, errorOutput := runForTest(t, []string{"--last", "3", "builder:20k=testdata/spend.jsonl"}, clock, clock.Wait)
 
 	require.Equal(t, 0, status, errorOutput)
 	assert.Equal(t, `builder  testdata/spend.jsonl
@@ -44,47 +59,91 @@ func TestReport(t *testing.T) {
 }
 
 func TestReportListsBreachesWithTheirCalls(t *testing.T) {
-	status, output, errorOutput := runForTest(t, []string{"--budget", "1k", "--deploys", "/srv/site", "testdata/breaches.jsonl"}, nil)
+	clock := &fakeClock{now: time.Date(2026, 1, 5, 11, 1, 0, 0, time.UTC)}
+	status, output, errorOutput := runForTest(t, []string{"--deploys", "/srv/site", "testdata/breaches.jsonl"}, clock, clock.Wait)
 
 	require.Equal(t, 0, status, errorOutput)
-	assert.Contains(t, output, "breaches  testdata/breaches.jsonl\n  spend 2.3k of 1.0k (232%) OVER BUDGET, 23 calls, context 101\n")
-	assert.Contains(t, output, "; ended\n")
-	assert.Contains(t, output, "  breaches: 16\n")
-	assert.Contains(t, output, "    block 12608 code edited by a script: 11:00:06Z Bash sed -i '' 's/oldName/newName/g' main.go\n")
-	assert.Contains(t, output, "    block 44972 push to a repository where a push deploys: 11:00:21Z Bash git -C /srv/site push\n")
+	assert.Contains(t, output, "  last entry 46s ago; ended\n")
+	assert.Contains(t, output, "    block 12608 code edited in place by sed, perl, ruby or awk: 11:00:05Z Bash sed -i '' 's/oldName/newName/g' main.go\n")
+	assert.Contains(t, output, "    block 44972 push to a repository where a push deploys: 11:00:13Z Bash git -C /srv/site push\n")
+}
+
+func TestReportReplacesControlCharactersAndCountsUnreadableLines(t *testing.T) {
+	clock := &fakeClock{now: time.Date(2026, 1, 6, 9, 1, 0, 0, time.UTC)}
+	status, output, errorOutput := runForTest(t, []string{"testdata/irregular.jsonl"}, clock, clock.Wait)
+
+	require.Equal(t, 0, status, errorOutput)
+	assert.Contains(t, output, "  last entry 50s ago; ended; waiting on background task bgX; 4 unreadable lines\n")
+	assert.Contains(t, output, "    09:00:03Z Bash make build -> error: ?[31mfailed?[0m?build?done\n")
 }
 
 func TestWatchRepeatsUntilAllAgentsEnd(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agent.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(fixtureText(t, "testdata/spend.jsonl")), 0o600))
-	var waits []time.Duration
+	clock := &fakeClock{now: fixtureNow}
 	wait := func(interval time.Duration) {
-		waits = append(waits, interval)
+		clock.Wait(interval)
 		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 		require.NoError(t, err)
 		defer file.Close()
-		_, err = file.WriteString(`{"type":"assistant","timestamp":"2026-01-05T10:02:50.000Z","message":{"id":"msg_6","stop_reason":"end_turn","usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0},"content":[{"type":"text","text":"Done."}]}}` + "\n")
+		_, err = file.WriteString(`{"type":"assistant","timestamp":"2026-01-05T10:12:50.000Z","message":{"id":"msg_6","stop_reason":"end_turn","usage":{"input_tokens":1},"content":[{"type":"text","text":"Done."}]}}` + "\n")
 		require.NoError(t, err)
 	}
 
-	status, output, errorOutput := runForTest(t, []string{"--watch", "10m", "worker=" + path}, wait)
+	status, output, errorOutput := runForTest(t, []string{"--watch", "10m", "worker=" + path}, clock, wait)
 
 	require.Equal(t, 0, status, errorOutput)
-	assert.Equal(t, []time.Duration{10 * time.Minute}, waits)
-	assert.Equal(t, 2, strings.Count(output, "== 2026-01-05T10:03:00Z ==\n"))
+	assert.Equal(t, []time.Duration{10 * time.Minute}, clock.waits)
+	assert.Contains(t, output, "== 2026-01-05T10:03:00Z ==\n")
+	assert.Contains(t, output, "== 2026-01-05T10:13:00Z ==\n")
 	assert.Contains(t, output, "last entry 10s ago; ended; waiting on background task bg1\n")
+	assert.NotContains(t, output, "stopping")
+}
+
+func TestWatchStopsWhenEveryAgentIsIdle(t *testing.T) {
+	clock := &fakeClock{now: fixtureNow}
+	status, output, errorOutput := runForTest(t, []string{"--watch", "10m", "--max-idle", "30m", "testdata/spend.jsonl"}, clock, clock.Wait)
+
+	require.Equal(t, 0, status, errorOutput)
+	assert.Equal(t, []time.Duration{10 * time.Minute, 10 * time.Minute, 10 * time.Minute}, clock.waits)
+	assert.Equal(t, 4, strings.Count(output, "\n  spend "))
+	assert.True(t, strings.HasSuffix(output, "stopping: no agent has written for more than 30m0s\n"), output)
+}
+
+func TestWatchKeepsGoingWhileOneAgentWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(fixtureText(t, "testdata/spend.jsonl")), 0o600))
+	clock := &fakeClock{now: fixtureNow}
+	wait := func(interval time.Duration) {
+		clock.Wait(interval)
+		if len(clock.waits) < 5 {
+			file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			require.NoError(t, err)
+			defer file.Close()
+			_, err = file.WriteString(`{"type":"attachment","timestamp":"` + clock.now.Format(time.RFC3339) + `"}` + "\n")
+			require.NoError(t, err)
+		}
+	}
+
+	status, output, errorOutput := runForTest(t, []string{"--watch", "10m", "--max-idle", "15m", "idle=testdata/spend.jsonl", "busy=" + path}, clock, wait)
+
+	require.Equal(t, 0, status, errorOutput)
+	assert.Len(t, clock.waits, 6)
+	assert.Contains(t, output, "stopping: no agent has written for more than 15m0s\n")
 }
 
 func TestMissingTranscriptFails(t *testing.T) {
-	status, _, errorOutput := runForTest(t, []string{"testdata/missing.jsonl"}, nil)
+	clock := &fakeClock{now: fixtureNow}
+	status, _, errorOutput := runForTest(t, []string{"testdata/missing.jsonl"}, clock, clock.Wait)
 
 	assert.Equal(t, 1, status)
 	assert.Contains(t, errorOutput, "testdata/missing.jsonl")
 }
 
 func TestUsageErrors(t *testing.T) {
-	for _, args := range [][]string{{}, {"--budget", "lots", "a.jsonl"}, {"name="}} {
-		status, _, errorOutput := runForTest(t, args, nil)
+	for _, args := range [][]string{{}, {"--budget", "lots", "a.jsonl"}, {"name="}, {"--max-idle", "-1m", "a.jsonl"}} {
+		clock := &fakeClock{now: fixtureNow}
+		status, _, errorOutput := runForTest(t, args, clock, clock.Wait)
 		assert.Equal(t, 2, status, args)
 		assert.NotEmpty(t, errorOutput, args)
 	}

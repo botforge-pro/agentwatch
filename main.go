@@ -24,6 +24,7 @@ func run(args []string, output, errorOutput io.Writer, now func() time.Time, wai
 	budget := flags.String("budget", "", "token budget for agents without their own, such as 25M")
 	last := flags.Int("last", 5, "number of last tool calls to show")
 	interval := flags.Duration("watch", 0, "print the report every interval until all agents end, such as 10m")
+	maxIdle := flags.Duration("max-idle", 30*time.Minute, "with --watch, stop once every agent has written nothing for this long; 0 never stops")
 	version := flags.Bool("version", false, "print version")
 	var deploys []string
 	flags.Func("deploys", "repository where a push deploys; repeat for several", func(value string) error {
@@ -49,7 +50,7 @@ func run(args []string, output, errorOutput io.Writer, now func() time.Time, wai
 		fmt.Fprintln(output, programVersion())
 		return 0
 	}
-	if flags.NArg() == 0 || *last < 0 || *interval < 0 {
+	if flags.NArg() == 0 || *last < 0 || *interval < 0 || *maxIdle < 0 {
 		flags.Usage()
 		return 2
 	}
@@ -63,7 +64,7 @@ func run(args []string, output, errorOutput io.Writer, now func() time.Time, wai
 		fmt.Fprintln(errorOutput, err)
 		return 1
 	}
-	settings := options{Last: *last, Deploys: deploys, Patterns: patterns}
+	settings := options{Last: *last, Deploys: deploys, Patterns: patterns, MaxIdle: *maxIdle}
 	if err := watch(output, agents, settings, *interval, now, wait); err != nil {
 		fmt.Fprintln(errorOutput, err)
 		return 1
@@ -77,11 +78,15 @@ func watch(output io.Writer, agents []agent, settings options, interval time.Dur
 		if interval > 0 {
 			fmt.Fprintf(output, "== %s ==\n", current.UTC().Format(time.RFC3339))
 		}
-		allEnded, err := reportAll(output, agents, settings, current)
+		status, err := reportAll(output, agents, settings, current)
 		if err != nil {
 			return err
 		}
-		if interval == 0 || allEnded {
+		if interval == 0 || status.AllEnded {
+			return nil
+		}
+		if status.AllIdle {
+			fmt.Fprintf(output, "stopping: no agent has written for more than %s\n", settings.MaxIdle)
 			return nil
 		}
 		wait(interval)

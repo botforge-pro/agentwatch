@@ -1,0 +1,11 @@
+{"type":"user","timestamp":"2026-01-06T09:00:00.000Z","cwd":"/work/demo","message":{"role":"user","content":"Start."}}
+not a JSON record
+{"type":"assistant","timestamp":"2026-01-06T09:00:01.000Z","message":"text where an object belongs"}
+{"type":"assistant","timestamp":"yesterday","message":{"id":"m1","usage":{"input_tokens":1000000}}}
+{"type":"assistant","timestamp":"2026-01-06T09:00:02.000Z","message":{"id":"m2","stop_reason":"tool_use","usage":{"input_tokens":1000000},"content":[{"type":"tool_use","id":"t0","name":"Bash","input":"make test"}]}}
+{"type":"assistant","timestamp":"2026-01-06T09:00:03.000Z","cwd":"/work/demo","message":{"stop_reason":"tool_use","usage":{"input_tokens":10},"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make build"}}]}}
+{"type":"user","timestamp":"2026-01-06T09:00:04.000Z","cwd":"/work/demo","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"\u001b[31mfailed\u001b[0m\tbuild\u0085done"}]},"toolUseResult":{"backgroundTaskId":"bgX"}}
+{"type":"assistant","timestamp":"2026-01-06T09:00:05.000Z","message":{"stop_reason":"tool_use","usage":{"input_tokens":20},"content":[{"type":"text","text":"Waiting for <task-id>bgX</task-id> to finish."}]}}
+{"type":"assistant","timestamp":"2026-01-06T09:00:06.000Z","requestId":"x","message":{"stop_reason":"tool_use","usage":{"input_tokens":100}}}
+{"type":"assistant","timestamp":"2026-01-06T09:00:07.000Z","message":{"id":"x","stop_reason":"tool_use","usage":{"input_tokens":1000}}}
+{"type":"assistant","timestamp":"2026-01-06T09:00:10.000Z","message":{"id":"m3","stop_reason":"max_tokens","usage":{"input_tokens":5},"content":[{"type":"text","text":"Out of room."}]}}

@@ -39,7 +39,9 @@ Options:
 - `--last` — how many of the last tool calls to show, 5 by default;
 - `--deploys` — a repository where a push deploys; repeat for several;
 - `--watch` — print the report every interval until all agents have ended.
-  Run it under the Claude Code `Monitor` tool to get each report as an event.
+  Run it under the Claude Code `Monitor` tool to get each report as an event;
+- `--max-idle` — with `--watch`, stop once no agent has written for this long,
+  30m by default; `0` never stops.
 
 Exit status is 0 after a report, 1 when a transcript cannot be read, and 2 on
 a usage error.
@@ -64,12 +66,15 @@ builder  /path/to/a.output
   as several records counts once. With a budget it shows the share and adds
   `past half` from 50% and `OVER BUDGET` past 100%. `calls` is the number of
   model calls, and `context` is the input of the last one.
-- The state line gives the seconds since the last record, `ended` once the
-  agent finished its turn or handed back its report, and the background tasks
-  it started that have neither been stopped nor reported finished.
+- The state line gives the seconds since the last record; `ended` once the
+  last model call stopped for any reason other than `tool_use` or
+  `pause_turn`, or the agent handed back its report; the background tasks it
+  started that have neither been stopped nor reported finished in a user
+  message; and the number of unreadable lines, which are skipped.
 - Each call line gives the time in UTC, the tool, one line of its input and,
   after `->`, one line of what came back. `(no result yet)` means the agent is
-  waiting on that call; `error:` marks a failed one.
+  waiting on that call; `error:` marks a failed one. Control characters from
+  the transcript are printed as `?`.
 - Each breach line names the wiki block of the rule, what was found, and the
   call it came from. The block is in
   [the development wiki](https://wikilayer.org/smee-again/codestyle).
@@ -78,20 +83,30 @@ builder  /path/to/a.output
 
 The patterns are data in [`patterns.yaml`](https://github.com/botforge-pro/agentwatch/blob/main/patterns.yaml):
 
-- polling with `sleep` in a Bash command;
-- a file written in the session scratchpad, or a script written there or run
-  from it; redirected command output is allowed;
-- code edited by a script: `python3` with `.replace(`, `sed -i` with the `g`
-  flag, `perl -i`;
-- `git commit -a`, `git commit --amend`, a forced push, `git stash` without
-  paths, `git reset --hard`, `rm -rf`;
-- `git push` in a repository given by `--deploys`, judged by the agent's
-  working directory, a `cd` earlier in the command, or `git -C`.
+- polling with `sleep` as a command of its own; `timeout N sleep M` is not
+  polling;
+- a script or source file (`.py .sh .js .rb .kt .swift .go` and the like)
+  written in the session scratchpad by `Write`, `Edit`, `>`, `>>`, `tee`, `cp`
+  or `mv`, a project copied or cloned there, or a script run from there,
+  also after `cd` into it; command output such as `.log`, `.txt` or `.json`
+  is allowed;
+- code edited in place by `sed -i` or `sed --in-place` with the `g` flag,
+  `perl -i`, `ruby -i` or `awk -i inplace`, or by Python that calls
+  `.replace(` and writes a file;
+- `git commit -a`, `git commit --amend`, a forced push including
+  `--force-with-lease`, `git stash` without paths, `git reset --hard`,
+  `rm -rf` with the flags in any order;
+- `git push` in a repository given by `--deploys`. Every push in the command
+  counts, in the directory set by the agent's working directory, `cd`
+  (`cd -` included, a subshell's `cd` only inside it), `pushd` and `popd`, and
+  `git -C`. `--dry-run` is not a push.
 
-Bash commands are matched after `$NAME` is replaced by a value the same
-command assigns. Git and `rm` patterns ignore quoted text, so a commit message
-does not count. A line still being written at the end of a transcript is left
-for the next read.
+Bash commands are matched after backslash-continued lines are joined and
+`$NAME` is replaced by a value the same command assigns. A command counts only
+where it starts outside quoted text and heredoc bodies, so one named in a
+commit message, a PR body or a written file does not; git and `rm` flags are
+also read with quoted text blanked. A command inside `"$(…)"` is not looked
+into.
 
 Transcripts hold private project content. The tool prints only to the
 terminal, and tests use short made-up fixtures.

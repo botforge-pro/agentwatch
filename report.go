@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const summaryWidth = 100
@@ -23,19 +24,27 @@ type options struct {
 	Last     int
 	Deploys  []string
 	Patterns []*pattern
+	MaxIdle  time.Duration
 }
 
-func reportAll(output io.Writer, agents []agent, settings options, now time.Time) (bool, error) {
-	allEnded := true
+type reportStatus struct {
+	AllEnded bool
+	AllIdle  bool
+}
+
+func reportAll(output io.Writer, agents []agent, settings options, now time.Time) (reportStatus, error) {
+	status := reportStatus{AllEnded: true, AllIdle: settings.MaxIdle > 0}
 	for _, watched := range agents {
 		parsed, err := readTranscript(watched.Path)
 		if err != nil {
-			return false, err
+			return reportStatus{}, err
 		}
 		writeReport(output, watched, parsed, findBreaches(parsed.ToolCalls, settings.Patterns, settings.Deploys), settings.Last, now)
-		allEnded = allEnded && parsed.Ended
+		status.AllEnded = status.AllEnded && parsed.Ended
+		idle := parsed.Ended || (!parsed.LastEntry.IsZero() && now.Sub(parsed.LastEntry) > settings.MaxIdle)
+		status.AllIdle = status.AllIdle && idle
 	}
-	return allEnded, nil
+	return status, nil
 }
 
 func writeReport(output io.Writer, watched agent, parsed *transcript, breaches []breach, last int, now time.Time) {
@@ -48,7 +57,7 @@ func writeReport(output io.Writer, watched agent, parsed *transcript, breaches [
 	}
 	fmt.Fprintf(output, "  last %d calls:\n", len(calls))
 	for _, call := range calls {
-		fmt.Fprintf(output, "    %s %s %s -> %s\n", clock(call.At), call.Name, inputSummary(call.Input), resultSummary(call.Result))
+		fmt.Fprintf(output, "    %s %s %s -> %s\n", clock(call.At), printable(call.Name), inputSummary(call.Input), resultSummary(call.Result))
 	}
 	if len(breaches) == 0 {
 		fmt.Fprintln(output, "  breaches: none")
@@ -56,7 +65,7 @@ func writeReport(output io.Writer, watched agent, parsed *transcript, breaches [
 	}
 	fmt.Fprintf(output, "  breaches: %d\n", len(breaches))
 	for _, found := range breaches {
-		fmt.Fprintf(output, "    block %d %s: %s %s %s\n", found.Pattern.Block, found.Pattern.Title, clock(found.Call.At), found.Call.Name, inputSummary(found.Call.Input))
+		fmt.Fprintf(output, "    block %d %s: %s %s %s\n", found.Pattern.Block, found.Pattern.Title, clock(found.Call.At), printable(found.Call.Name), inputSummary(found.Call.Input))
 	}
 }
 
@@ -80,7 +89,10 @@ func stateText(parsed *transcript, now time.Time) string {
 		parts = append(parts, "ended")
 	}
 	if len(parsed.Background) > 0 {
-		parts = append(parts, "waiting on background task "+strings.Join(parsed.Background, ", "))
+		parts = append(parts, "waiting on background task "+printable(strings.Join(parsed.Background, ", ")))
+	}
+	if parsed.Unreadable > 0 {
+		parts = append(parts, fmt.Sprintf("%d unreadable lines", parsed.Unreadable))
 	}
 	return strings.Join(parts, "; ")
 }
@@ -129,9 +141,18 @@ func resultSummary(result *toolResult) string {
 	return text
 }
 
+func printable(text string) string {
+	return strings.Map(func(character rune) rune {
+		if character < 0x20 || (character >= 0x7f && character <= 0x9f) || character == utf8.RuneError {
+			return '?'
+		}
+		return character
+	}, text)
+}
+
 func oneLine(text string) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
-	line := strings.TrimSpace(lines[0])
+	line := printable(strings.TrimSpace(lines[0]))
 	more := len(lines) > 1
 	if runes := []rune(line); len(runes) > summaryWidth {
 		line = string(runes[:summaryWidth])

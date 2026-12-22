@@ -1,48 +1,42 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestBreachesInFixture(t *testing.T) {
+func TestEachCallInFixtureTriggersExactlyWhatItsIDSays(t *testing.T) {
 	patterns, err := loadPatterns(patternsYAML)
 	require.NoError(t, err)
 	parsed, err := readTranscript("testdata/breaches.jsonl")
 	require.NoError(t, err)
+	require.Zero(t, parsed.Unreadable)
 
-	var found [][2]string
+	flagged := map[string][]string{}
 	for _, item := range findBreaches(parsed.ToolCalls, patterns, []string{"/srv/site"}) {
-		found = append(found, [2]string{item.Call.ID, item.Pattern.ID})
+		flagged[item.Call.ID] = append(flagged[item.Call.ID], item.Pattern.ID)
 	}
-
-	assert.Equal(t, [][2]string{
-		{"sleep", "sleep-polling"},
-		{"scratch-write", "scratchpad-file"},
-		{"scratch-run", "scratchpad-script"},
-		{"scratch-heredoc", "scratchpad-script"},
-		{"sed-g", "script-edit"},
-		{"python-replace", "script-edit"},
-		{"perl-pi", "script-edit"},
-		{"commit-am", "commit-all"},
-		{"amend", "commit-amend"},
-		{"force", "push-force"},
-		{"stash", "stash-all"},
-		{"reset", "reset-hard"},
-		{"rm", "rm-rf"},
-		{"push-cd", "deploying-push"},
-		{"push-cwd", "deploying-push"},
-		{"push-flag", "deploying-push"},
-	}, found)
-
-	covered := map[string]bool{}
-	for _, pair := range found {
-		covered[pair[1]] = true
+	hits, nearMisses := map[string]int{}, map[string]int{}
+	for _, call := range parsed.ToolCalls {
+		kind, rest, _ := strings.Cut(call.ID, ":")
+		patternID, _, _ := strings.Cut(rest, ":")
+		switch kind {
+		case "hit":
+			hits[patternID]++
+			assert.Equal(t, []string{patternID}, flagged[call.ID], call.ID)
+		case "near":
+			nearMisses[patternID]++
+			assert.Empty(t, flagged[call.ID], call.ID)
+		default:
+			t.Errorf("call %s is neither hit:<pattern>:<n> nor near:<pattern>:<n>", call.ID)
+		}
 	}
 	for _, candidate := range patterns {
-		assert.True(t, covered[candidate.ID], "pattern %s has no breach in the fixture", candidate.ID)
+		assert.Positive(t, hits[candidate.ID], "pattern %s has no breach in the fixture", candidate.ID)
+		assert.Positive(t, nearMisses[candidate.ID], "pattern %s has no near miss in the fixture", candidate.ID)
 	}
 }
 
@@ -75,9 +69,48 @@ func TestPatternWithUnknownKeyIsRejected(t *testing.T) {
 	require.ErrorContains(t, err, "field rule not found")
 }
 
-func TestBlankQuotedKeepsPositions(t *testing.T) {
-	command := `git commit -m "say \"hi\" -a" -- 'a b'`
-	blanked := blankQuoted(command)
-	assert.Len(t, blanked, len(command))
-	assert.Equal(t, `git commit -m "             " -- '   '`, blanked)
+func TestMaskCoversQuotesAndHeredocBodies(t *testing.T) {
+	command := "git commit -F - <<'EOF' && echo \"a \\\"b\\\" c\" 'd'\nbody line\n\tEOF\nEOF\nls"
+	prepared, mask := prepareCommand(command)
+
+	assert.Equal(t, "git commit -F - <<'EOF' && echo \"_________\" '_'\n_________\n____\nEOF\nls", blankMasked(prepared, mask))
+}
+
+func TestMaskEndsTabStrippedHeredocAtIndentedDelimiter(t *testing.T) {
+	prepared, mask := prepareCommand("cat <<-END > x\n\tsleep 5\n\tEND\nsleep 1")
+
+	assert.Equal(t, "cat <<-END > x\n________\n\tEND\nsleep 1", blankMasked(prepared, mask))
+}
+
+func TestHeredocInsideCommandSubstitution(t *testing.T) {
+	prepared, mask := prepareCommand("git commit -m \"$(cat <<'EOF'\nSay \"git commit -a\"\nEOF\n)\" -- a.go")
+
+	assert.NotContains(t, blankMasked(prepared, mask), "commit -a")
+	assert.Contains(t, blankMasked(prepared, mask), "-- a.go")
+}
+
+func TestContinuationLinesAreJoined(t *testing.T) {
+	prepared, _ := prepareCommand("git push \\\n  --force origin main")
+
+	assert.Equal(t, "git push     --force origin main", prepared)
+}
+
+func TestPushDirectories(t *testing.T) {
+	for command, want := range map[string][]string{
+		"git push":                              {"/w"},
+		"cd /a && git push; cd /b && git push":  {"/a", "/b"},
+		"(cd /a; git push) && git push":         {"/a", "/w"},
+		"cd /a; cd /b; cd -; git push":          {"/a"},
+		"pushd /a && popd && git push":          {"/w"},
+		"git -C /a -c user.name=x push":         {"/a"},
+		"git -C sub push":                       {"/w/sub"},
+		"git push --dry-run && git push -n":     nil,
+		"git status && echo git push":           nil,
+		"X=1 git push origin main":              {"/w"},
+		"cd \"/srv/my site\" && git push":       {"/srv/my site"},
+		"echo $(cd /a && git push) && git push": {"/a", "/w"},
+	} {
+		prepared, mask := prepareCommand(command)
+		assert.Equal(t, want, pushDirectories(prepared, mask, "/w"), command)
+	}
 }
