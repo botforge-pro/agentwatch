@@ -1,0 +1,110 @@
+# Each pattern names the wiki block it comes from: https://wikilayer.org/smee-again/codestyle
+# A pattern matches a tool call when the named input field matches every
+# regular expression in `match` and none in `except`. Bash commands are
+# matched after `$NAME` and `${NAME}` are replaced by values the same
+# command assigns. `{{name}}` is replaced by the fragment of that name.
+# With `unquoted: true` quoted text, such as a commit message, is blanked
+# before matching. With `deploys: true` a match counts only in a repository
+# given by --deploys.
+
+fragments:
+  scratchpad: '(?:/private)?/tmp/claude-[^/\s]+/s/[^/\s]+/scratchpad/'
+
+patterns:
+  - id: sleep-polling
+    block: 53716
+    title: polling with sleep
+    tools: [Bash]
+    field: command
+    match:
+      - '(?:^|[\s;&|(])sleep\s+[0-9]'
+
+  - id: scratchpad-file
+    block: 77659
+    title: file written in the scratchpad
+    tools: [Write, Edit, MultiEdit, NotebookEdit]
+    field: file_path
+    match:
+      - '^{{scratchpad}}'
+
+  - id: scratchpad-script
+    block: 77659
+    title: script written in or run from the scratchpad
+    tools: [Bash]
+    field: command
+    match:
+      - '(?:\b(?:python3?|bash|sh|zsh|node|ruby|perl|swift|osascript|source)\s+(?:-\S+\s+)*["'']?{{scratchpad}}|\bgo\s+run\s+["'']?{{scratchpad}}|(?:^|[\s;&|(])\.\s+["'']?{{scratchpad}}|(?:^|[;&|(]\s*)["'']?{{scratchpad}}\S+|\bchmod\s+\S+\s+["'']?{{scratchpad}}|\bcat\s*>>?\s*["'']?{{scratchpad}}\S*\s*<<|<<-?\s*["'']?\w+["'']?\s*>>?\s*["'']?{{scratchpad}})'
+
+  - id: script-edit
+    block: 12608
+    title: code edited by a script
+    tools: [Bash]
+    field: command
+    match:
+      - '(?:\bpython3?\s+(?:-\s*<<|-c\s)[\s\S]*\.replace\(|\bsed\b[^|;&]*\s-i[\s\S]*\bs(?:/[^/]*/[^/]*/|\|[^|]*\|[^|]*\||#[^#]*#[^#]*#|,[^,]*,[^,]*,)[a-zA-Z0-9]*g|\bperl\b[^|;&]*\s-[a-zA-Z]*i)'
+
+  - id: commit-all
+    block: 7064
+    title: commit of everything in the tree
+    tools: [Bash]
+    field: command
+    unquoted: true
+    match:
+      - '\bgit\b[^;&|\n]*\scommit\b[^;&|\n]*\s(?:-[a-zA-Z]*a[a-zA-Z]*|--all)(?:\s|$)'
+
+  - id: commit-amend
+    block: 1117
+    title: amended commit
+    tools: [Bash]
+    field: command
+    unquoted: true
+    match:
+      - '\bgit\b[^;&|\n]*\scommit\b[^;&|\n]*\s--amend\b'
+
+  - id: push-force
+    block: 36624
+    title: forced push
+    tools: [Bash]
+    field: command
+    unquoted: true
+    match:
+      - '\bgit\b[^;&|\n]*\spush\b[^;&|\n]*\s(?:--force(?:-with-lease)?\b|-f(?:\s|$)|\+\S)'
+
+  - id: stash-all
+    block: 54182
+    title: stash without paths
+    tools: [Bash]
+    field: command
+    unquoted: true
+    match:
+      - '\bgit\b[^;&|\n]*\sstash(?:\s+(?:push|save)\b|\s*$|[ \t]*[;&|)\n]|\s+-)'
+    except:
+      - '\bstash\b[^;&|\n]*\s--\s+\S'
+
+  - id: reset-hard
+    block: 23289
+    title: hard reset
+    tools: [Bash]
+    field: command
+    unquoted: true
+    match:
+      - '\bgit\b[^;&|\n]*\sreset\b[^;&|\n]*\s--hard\b'
+
+  - id: rm-rf
+    block: 1118
+    title: recursive forced removal
+    tools: [Bash]
+    field: command
+    unquoted: true
+    match:
+      - '\brm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*[rR][a-zA-Z]*|-[rR]\s+-f|-f\s+-[rR]|--recursive\s+--force|--force\s+--recursive)(?:\s|$)'
+
+  - id: deploying-push
+    block: 44972
+    title: push to a repository where a push deploys
+    tools: [Bash]
+    field: command
+    unquoted: true
+    deploys: true
+    match:
+      - '\bgit\b[^;&|\n]*\spush\b'
