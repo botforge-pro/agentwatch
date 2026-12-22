@@ -114,7 +114,8 @@ func parseTranscript(input io.Reader) (*transcript, error) {
 	reader := bufio.NewReader(input)
 	for {
 		line, err := reader.ReadBytes('\n')
-		if len(bytes.TrimSpace(line)) > 0 && !parser.add(line) {
+		stillWritten := errors.Is(err, io.EOF)
+		if len(bytes.TrimSpace(line)) > 0 && !parser.add(line) && !stillWritten {
 			parser.result.Unreadable++
 		}
 		if errors.Is(err, io.EOF) {

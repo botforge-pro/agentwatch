@@ -41,7 +41,8 @@ Options:
 - `--watch` — print the report every interval until all agents have ended.
   Run it under the Claude Code `Monitor` tool to get each report as an event;
 - `--max-idle` — with `--watch`, stop once no agent has written for this long,
-  30m by default; `0` never stops.
+  30m by default; `0` never stops. An agent waiting on a background task is
+  not idle.
 
 Exit status is 0 after a report, 1 when a transcript cannot be read, and 2 on
 a usage error.
@@ -70,7 +71,8 @@ builder  /path/to/a.output
   last model call stopped for any reason other than `tool_use` or
   `pause_turn`, or the agent handed back its report; the background tasks it
   started that have neither been stopped nor reported finished in a user
-  message; and the number of unreadable lines, which are skipped.
+  message; and the number of unreadable lines, which are skipped. An
+  unfinished last line is not counted: it may still be being written.
 - Each call line gives the time in UTC, the tool, one line of its input and,
   after `->`, one line of what came back. `(no result yet)` means the agent is
   waiting on that call; `error:` marks a failed one. Control characters from
@@ -95,18 +97,22 @@ The patterns are data in [`patterns.yaml`](https://github.com/botforge-pro/agent
   `.replace(` and writes a file;
 - `git commit -a`, `git commit --amend`, a forced push including
   `--force-with-lease`, `git stash` without paths, `git reset --hard`,
-  `rm -rf` with the flags in any order;
+  `rm -rf` with the flags in any order before `--`;
 - `git push` in a repository given by `--deploys`. Every push in the command
   counts, in the directory set by the agent's working directory, `cd`
   (`cd -` included, a subshell's `cd` only inside it), `pushd` and `popd`, and
-  `git -C`. `--dry-run` is not a push.
+  `git -C`, `-C<dir>`, `--git-dir` and `--work-tree`. `--dry-run` is not a
+  push, and neither is a push run over `ssh`.
 
 Bash commands are matched after backslash-continued lines are joined and
 `$NAME` is replaced by a value the same command assigns. A command counts only
-where it starts outside quoted text and heredoc bodies, so one named in a
-commit message, a PR body or a written file does not; git and `rm` flags are
-also read with quoted text blanked. A command inside `"$(…)"` is not looked
-into.
+where it starts outside quoted text (`'…'`, `"…"`, `$'…'`) and heredoc bodies,
+so one named in a commit message, a PR body or a written file does not; git
+and `rm` flags are also read with quoted text blanked. The shell does run
+`$(…)` and backticks in a heredoc with an unquoted delimiter, so those count.
+The argument of `bash -c`, `sh -c`, `zsh -c`, `eval` and `ssh`, also after
+`xargs` or `timeout`, is matched as a command of its own. A command inside
+`"$(…)"` is not looked into.
 
 Transcripts hold private project content. The tool prints only to the
 terminal, and tests use short made-up fixtures.

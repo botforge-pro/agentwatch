@@ -100,9 +100,40 @@ func TestWatchRepeatsUntilAllAgentsEnd(t *testing.T) {
 	assert.NotContains(t, output, "stopping")
 }
 
+func quietTranscript(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "quiet.jsonl")
+	text := fixtureText(t, "testdata/spend.jsonl") +
+		`{"type":"user","timestamp":"2026-01-05T10:02:21.000Z","message":{"role":"user","content":"<task-notification><task-id>bg1</task-id><status>completed</status></task-notification>"}}` + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+	return path
+}
+
+func TestWatchWaitsForAgentWithBackgroundTask(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(fixtureText(t, "testdata/spend.jsonl")), 0o600))
+	clock := &fakeClock{now: fixtureNow}
+	wait := func(interval time.Duration) {
+		clock.Wait(interval)
+		if len(clock.waits) == 6 {
+			file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+			require.NoError(t, err)
+			defer file.Close()
+			_, err = file.WriteString(`{"type":"assistant","timestamp":"2026-01-05T11:03:00.000Z","message":{"id":"msg_6","stop_reason":"end_turn","content":[{"type":"text","text":"Done."}]}}` + "\n")
+			require.NoError(t, err)
+		}
+	}
+
+	status, output, errorOutput := runForTest(t, []string{"--watch", "10m", "--max-idle", "15m", path}, clock, wait)
+
+	require.Equal(t, 0, status, errorOutput)
+	assert.Len(t, clock.waits, 6)
+	assert.NotContains(t, output, "stopping")
+}
+
 func TestWatchStopsWhenEveryAgentIsIdle(t *testing.T) {
 	clock := &fakeClock{now: fixtureNow}
-	status, output, errorOutput := runForTest(t, []string{"--watch", "10m", "--max-idle", "30m", "testdata/spend.jsonl"}, clock, clock.Wait)
+	status, output, errorOutput := runForTest(t, []string{"--watch", "10m", "--max-idle", "30m", quietTranscript(t)}, clock, clock.Wait)
 
 	require.Equal(t, 0, status, errorOutput)
 	assert.Equal(t, []time.Duration{10 * time.Minute, 10 * time.Minute, 10 * time.Minute}, clock.waits)
@@ -111,8 +142,7 @@ func TestWatchStopsWhenEveryAgentIsIdle(t *testing.T) {
 }
 
 func TestWatchKeepsGoingWhileOneAgentWrites(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "agent.jsonl")
-	require.NoError(t, os.WriteFile(path, []byte(fixtureText(t, "testdata/spend.jsonl")), 0o600))
+	path := quietTranscript(t)
 	clock := &fakeClock{now: fixtureNow}
 	wait := func(interval time.Duration) {
 		clock.Wait(interval)
@@ -125,7 +155,7 @@ func TestWatchKeepsGoingWhileOneAgentWrites(t *testing.T) {
 		}
 	}
 
-	status, output, errorOutput := runForTest(t, []string{"--watch", "10m", "--max-idle", "15m", "idle=testdata/spend.jsonl", "busy=" + path}, clock, wait)
+	status, output, errorOutput := runForTest(t, []string{"--watch", "10m", "--max-idle", "15m", "idle=" + quietTranscript(t), "busy=" + path}, clock, wait)
 
 	require.Equal(t, 0, status, errorOutput)
 	assert.Len(t, clock.waits, 6)

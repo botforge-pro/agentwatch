@@ -4,7 +4,9 @@
 # must start outside quoted text and heredoc bodies, so a command named in a
 # commit message or a written file does not count.
 # Bash commands are matched after backslash-continued lines are joined and
-# `$NAME` or `${NAME}` is replaced by a value the same command assigns.
+# `$NAME` or `${NAME}` is replaced by a value the same command assigns. The
+# argument of `bash -c`, `sh -c`, `zsh -c`, `eval` and `ssh` is matched as a
+# command too, and so are `$(…)` and backticks in an unquoted heredoc body.
 # With `unquoted: true` quoted text and heredoc bodies, such as a commit
 # message, are blanked before matching. With `deploys: true` the call counts
 # only when a `git push` in it runs in a repository given by --deploys.
@@ -14,6 +16,7 @@ fragments:
   scratchpad: '(?:/private)?/tmp/claude-[^/\s]+/s/[^/\s]+/scratchpad'
   script: '[^\s;&|<>''"]*\.(?:py|sh|zsh|js|ts|rb|pl|kt|swift|go)\b'
   interpreter: '(?:python3?|bash|sh|zsh|node|ruby|perl|swift|osascript|source)'
+  option: '-(?:[^\s-]|-\S)\S*'
 
 patterns:
   - id: sleep-polling
@@ -22,7 +25,7 @@ patterns:
     tools: [Bash]
     field: command
     match:
-      - '(?:^|[;&|(\n]|\bdo\b|\bthen\b|\belse\b)\s*sleep\s+[0-9]'
+      - '(?:^|[;&|(\n`]|\bdo\b|\bthen\b|\belse\b)\s*sleep\s+[0-9]'
 
   - id: scratchpad-file
     block: 77659
@@ -63,7 +66,7 @@ patterns:
     field: command
     match:
       - '\bpython3?\s+(?:-[a-zA-Z]+\s+)*(?:-\s*<<|-c\s)'
-      - '\.replace\('
+      - '\.replace\(|\bre\.sub\('
       - '\.write_text\(|\bopen\([^)\n]*,\s*(?:mode\s*=\s*)?[''"][wax]\+?b?\+?[''"]'
 
   - id: commit-all
@@ -100,7 +103,7 @@ patterns:
     field: command
     unquoted: true
     match:
-      - '\bgit\b[^;&|\n]*\sstash(?:\s+save\b|(?:\s+push)?(?:\s+(?:-m|--message)\s+\S+|\s+-[a-zA-Z]+|\s+--[a-z][a-z-]*(?:=\S*)?)*\s*(?:$|[;&|)\n]))'
+      - '\bgit\b[^;&|\n]*\sstash(?:\s+save\b|(?:\s+push)?(?:\s+(?:-m|--message)\s+\S+|\s+-[a-zA-Z]+|\s+--[a-z][a-z-]*(?:=\S*)?)*\s*(?:$|[;&|)\n`]))'
 
   - id: reset-hard
     block: 23289
@@ -118,7 +121,7 @@ patterns:
     field: command
     unquoted: true
     match:
-      - '\brm(?:\s+-\S+)*?\s+(?:-[a-zA-Z]*(?:[rR][a-zA-Z]*f|f[a-zA-Z]*[rR])[a-zA-Z]*|(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?:\s+-\S+)*?\s+(?:-[a-zA-Z]*f[a-zA-Z]*|--force)|(?:-[a-zA-Z]*f[a-zA-Z]*|--force)(?:\s+-\S+)*?\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive))(?:\s|$)'
+      - '\brm(?:\s+{{option}})*?\s+(?:-[a-zA-Z]*(?:[rR][a-zA-Z]*f|f[a-zA-Z]*[rR])[a-zA-Z]*|(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)(?:\s+{{option}})*?\s+(?:-[a-zA-Z]*f[a-zA-Z]*|--force)|(?:-[a-zA-Z]*f[a-zA-Z]*|--force)(?:\s+{{option}})*?\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive))(?:\s|$)'
 
   - id: deploying-push
     block: 44972

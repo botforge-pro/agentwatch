@@ -68,6 +68,19 @@ func TestFinalLineWithoutNewlineIsRead(t *testing.T) {
 	assert.True(t, parsed.Ended)
 }
 
+func TestUnfinishedLastLineIsNotCountedAsUnreadable(t *testing.T) {
+	text := fixtureText(t, "testdata/spend.jsonl")
+
+	unfinished, err := parseTranscript(strings.NewReader(text + `{"type":"assistant","message":{"id":"msg_6"`))
+	require.NoError(t, err)
+	assert.Zero(t, unfinished.Unreadable)
+	assert.Equal(t, 5, unfinished.Calls)
+
+	broken, err := parseTranscript(strings.NewReader(text + `{"type":"assistant","message":{"id":"msg_6"` + "\n"))
+	require.NoError(t, err)
+	assert.Equal(t, 1, broken.Unreadable)
+}
+
 func TestNotificationCountsOnlyInUserRecords(t *testing.T) {
 	parsed, err := readTranscript("testdata/irregular.jsonl")
 	require.NoError(t, err)

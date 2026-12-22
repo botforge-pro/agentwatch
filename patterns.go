@@ -113,10 +113,29 @@ func (p *pattern) matches(call *toolCall, deploys []string) bool {
 	if !ok {
 		return false
 	}
-	mask := make([]byte, len(value))
-	if call.Name == "Bash" {
-		value, mask = prepareCommand(value)
+	if call.Name != "Bash" {
+		return p.matchesText(value, make([]byte, len(value)))
 	}
+	return p.matchesCommand(value, call.Cwd, deploys, false, 0)
+}
+
+func (p *pattern) matchesCommand(command, cwd string, deploys []string, remote bool, depth int) bool {
+	prepared, mask := prepareCommand(command)
+	if p.matchesText(prepared, mask) && (!p.Deploys || (!remote && pushesInto(prepared, mask, cwd, deploys))) {
+		return true
+	}
+	if depth >= maxWrapperDepth {
+		return false
+	}
+	for _, inner := range wrappedCommands(prepared, mask) {
+		if p.matchesCommand(inner.text, cwd, deploys, remote || inner.remote, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *pattern) matchesText(value string, mask []byte) bool {
 	subject := value
 	if p.Unquoted {
 		subject = blankMasked(value, mask)
@@ -134,10 +153,11 @@ func (p *pattern) matches(call *toolCall, deploys []string) bool {
 			return false
 		}
 	}
-	if !p.Deploys {
-		return true
-	}
-	for _, directory := range pushDirectories(value, mask, call.Cwd) {
+	return true
+}
+
+func pushesInto(command string, mask []byte, cwd string, deploys []string) bool {
+	for _, directory := range pushDirectories(command, mask, cwd) {
 		if underAny(directory, deploys) {
 			return true
 		}

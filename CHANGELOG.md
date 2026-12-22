@@ -19,3 +19,5 @@
   agent has written for `--max-idle` (30m by default).
 - Unreadable transcript lines are skipped and counted, and control
   characters from the transcript are printed as `?`.
+- Commands inside `bash -c`, `sh -c`, `zsh -c`, `eval` and `ssh` are checked
+  as commands of their own.

@@ -114,3 +114,45 @@ func TestPushDirectories(t *testing.T) {
 		assert.Equal(t, want, pushDirectories(prepared, mask, "/w"), command)
 	}
 }
+
+func TestPushDirectoriesWithAttachedGitOptions(t *testing.T) {
+	for command, want := range map[string][]string{
+		"git -C/a push":                  {"/a"},
+		"git --git-dir=/a/.git push":     {"/a/.git"},
+		"git --git-dir /a/.git push":     {"/a/.git"},
+		"git --work-tree=sub push":       {"/w/sub"},
+		"git -C/a --git-dir=b/.git push": {"/a/b/.git"},
+	} {
+		prepared, mask := prepareCommand(command)
+		assert.Equal(t, want, pushDirectories(prepared, mask, "/w"), command)
+	}
+}
+
+func TestAnsiQuoteEscapesItsQuote(t *testing.T) {
+	prepared, mask := prepareCommand(`echo $'it\'s; x' 'a\' && ls`)
+
+	assert.Equal(t, `echo $'________' '__' && ls`, blankMasked(prepared, mask))
+}
+
+func TestUnquotedHeredocExposesSubstitutions(t *testing.T) {
+	prepared, mask := prepareCommand("cat <<EOM\nsay $(git stash \"x\") and `ls 'y'`\nEOM\ncat <<'EOM'\n$(rm -rf /)\nEOM")
+
+	assert.Equal(t, "cat <<EOM\n____$(git stash \"_\")_____`ls '_'`\nEOM\ncat <<'EOM'\n___________\nEOM", blankMasked(prepared, mask))
+}
+
+func TestWrappedCommands(t *testing.T) {
+	for command, want := range map[string][]wrappedCommand{
+		"bash -c 'sleep 1; ls'":                    {{text: "sleep 1; ls"}},
+		"sh -e -o pipefail -c \"echo \\\"a\\\"\"":  {{text: `echo "a"`}},
+		"eval \"git commit -am x\"":                {{text: "git commit -am x"}},
+		"ssh -p 22 host 'cd /a && git push'":       {{text: "cd /a && git push", remote: true}},
+		"find . | xargs sh -c 'rm -rf \"$1\"' _":   {{text: `rm -rf "$1"`}},
+		"timeout 9 zsh -lc 'git stash' && eval ls": {{text: "git stash"}, {text: "ls"}},
+		"bash script.sh -c x":                      nil,
+		"ssh host":                                 nil,
+		"echo 'bash -c x'":                         nil,
+	} {
+		prepared, mask := prepareCommand(command)
+		assert.Equal(t, want, wrappedCommands(prepared, mask), command)
+	}
+}

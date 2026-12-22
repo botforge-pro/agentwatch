@@ -41,7 +41,7 @@ func reportAll(output io.Writer, agents []agent, settings options, now time.Time
 		}
 		writeReport(output, watched, parsed, findBreaches(parsed.ToolCalls, settings.Patterns, settings.Deploys), settings.Last, now)
 		status.AllEnded = status.AllEnded && parsed.Ended
-		idle := parsed.Ended || (!parsed.LastEntry.IsZero() && now.Sub(parsed.LastEntry) > settings.MaxIdle)
+		idle := parsed.Ended || (len(parsed.Background) == 0 && !parsed.LastEntry.IsZero() && now.Sub(parsed.LastEntry) > settings.MaxIdle)
 		status.AllIdle = status.AllIdle && idle
 	}
 	return status, nil
